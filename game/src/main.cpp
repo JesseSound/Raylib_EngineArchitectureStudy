@@ -22,49 +22,43 @@ enum BulletShape: int {
 	CIRCLE_BULLET,
 	BOX_BULLET,
 	CAPSULE_BULLET,
-
+	PLANE_BULLET //LMFAO. The problem with extending a code base once a week is forgetting why something exists
 };
 enum EntityType {
 	NONE_ENTITY,
 	BULLET,
 	TARGET,
-	PILL
+	PILL,
+	PLANE
 };
 enum Collider: int {
 	NONE_SHAPE,
 	CIRCLE,
 	BOX,
-	CAPSULE
+	CAPSULE,
+	FLAT_PLANE//breaking naming norm for peace of mind
 };
 struct Entity {
 	Vector2 position{};
+	Vector2 start_pos{};
+	Vector2 end_pos{};
 	Vector2 velocity{};
+	
 	float radius = 0.0f; // For circle entities, 0 init for safety
 	Color color{};
 	bool isActive = false;
 	EntityType entity_type = NONE_ENTITY;
 	Collider entity_collider_type = NONE_SHAPE;
-	Vector2 size = { 0.0f, 0.0f }; // For box entities, 0 init for safety
-	Vector2 capsule_direction{};
-	float capsule_half_length = 0.0f;
-	float capsule_length = 0.0f;
+	Vector2 size = {}; 
+	Vector2 direction{};
+	float capsule_half_length{};
+	float capsule_length{};
 	bool follows_mouse = false;
 	std::string name{};
 	bool apply_mtv = false;
 
 
-	void OutOfBounds(const Vector2& position) {
-		bool CheckPosition = (position.x < 0 || position.x > MAX_WINDOW_WIDTH || position.y < 0 || position.y > MAX_WINDOW_HEIGHT);
-		if (CheckPosition) {
-			isActive = false;
-		}	
-	}
-
-	void RunEntityLogic() {
-		if (entity_type == BULLET && isActive) {
-			OutOfBounds(position);
-		}
-	}
+  
 
 };
 
@@ -134,8 +128,8 @@ Rectangle BoxBoundsMath(Entity& boxEntity) {
 
 void NearestVerticesOnBoxToCapsule(Entity& boxEntity, Entity& capsuleEntity, Vector2* nearestVertex, Vector2* nearestPointOnCapsule) {
 	// Calculate the top and bottom points of the capsule
-	Vector2 top = capsuleEntity.position + capsuleEntity.capsule_direction * capsuleEntity.capsule_half_length;
-	Vector2 bottom = capsuleEntity.position - capsuleEntity.capsule_direction * capsuleEntity.capsule_half_length;
+	Vector2 top = capsuleEntity.position + capsuleEntity.direction * capsuleEntity.capsule_half_length;
+	Vector2 bottom = capsuleEntity.position - capsuleEntity.direction * capsuleEntity.capsule_half_length;
 	// Get the box bounds
 	Rectangle boxBounds = BoxBoundsMath(boxEntity);
 	// Find the nearest point on the capsule to the box
@@ -170,9 +164,9 @@ void NearestVerticesOnBoxToCapsule(Entity& boxEntity, Entity& capsuleEntity, Vec
 //seperated due to length
 bool CheckCapsuleBox(Entity& capsuleEntity, Entity& boxEntity) {
 
-	Vector2 top = capsuleEntity.position + capsuleEntity.capsule_direction * capsuleEntity.capsule_half_length;
+	Vector2 top = capsuleEntity.position + capsuleEntity.direction * capsuleEntity.capsule_half_length;
 
-	Vector2 bottom = capsuleEntity.position - capsuleEntity.capsule_direction * capsuleEntity.capsule_half_length;
+	Vector2 bottom = capsuleEntity.position - capsuleEntity.direction * capsuleEntity.capsule_half_length;
 
 	Rectangle box = BoxBoundsMath(boxEntity);
 
@@ -371,10 +365,10 @@ void BoxBoxCollision(Entity& boxEntityA, Entity& boxEntityB, Vector2* mtv) {
 
 void CapsuleCapsuleCollision(Entity& capsuleEntityA, Entity& capsuleEntityB, Vector2* mtv) {
 
-	Vector2 topA = capsuleEntityA.position + capsuleEntityA.capsule_direction * capsuleEntityA.capsule_half_length;
-	Vector2 bottomA = capsuleEntityA.position - capsuleEntityA.capsule_direction * capsuleEntityA.capsule_half_length;
-	Vector2 topB = capsuleEntityB.position + capsuleEntityB.capsule_direction * capsuleEntityB.capsule_half_length;
-	Vector2 bottomB = capsuleEntityB.position - capsuleEntityB.capsule_direction * capsuleEntityB.capsule_half_length;
+	Vector2 topA = capsuleEntityA.position + capsuleEntityA.direction * capsuleEntityA.capsule_half_length;
+	Vector2 bottomA = capsuleEntityA.position - capsuleEntityA.direction * capsuleEntityA.capsule_half_length;
+	Vector2 topB = capsuleEntityB.position + capsuleEntityB.direction * capsuleEntityB.capsule_half_length;
+	Vector2 bottomB = capsuleEntityB.position - capsuleEntityB.direction * capsuleEntityB.capsule_half_length;
 	Vector2 np1 = capsuleEntityA.position;
 	Vector2 np2 = capsuleEntityB.position;
 	NearestPointsOnLines(bottomA, topA, bottomB, topB, &np1, &np2);
@@ -413,8 +407,8 @@ void CapsuleBoxCollision(Entity& capsuleEntity, Entity& boxEntity, Vector2* mtv)
 			return;
 		}
 		else {
-			Vector2 top = capsuleEntity.position + capsuleEntity.capsule_direction * capsuleEntity.capsule_half_length;
-			Vector2 bottom = capsuleEntity.position - capsuleEntity.capsule_direction * capsuleEntity.capsule_half_length;
+			Vector2 top = capsuleEntity.position + capsuleEntity.direction * capsuleEntity.capsule_half_length;
+			Vector2 bottom = capsuleEntity.position - capsuleEntity.direction * capsuleEntity.capsule_half_length;
 
 			Rectangle box = BoxBoundsMath(boxEntity);
 			Vector2 boxMin = { box.x, box.y };
@@ -533,9 +527,9 @@ void BoxCapsuleCollision(Entity& boxEntity, Entity& capsuleEntity, Vector2* mtv)
 }
 void CircleCapsuleCollision(Entity& circleEntity, Entity& capsuleEntity, Vector2* mtv) {
 	//1)
-	Vector2 top = capsuleEntity.position + capsuleEntity.capsule_direction * capsuleEntity.capsule_half_length;
+	Vector2 top = capsuleEntity.position + capsuleEntity.direction * capsuleEntity.capsule_half_length;
 	//2)
-	Vector2 bottom = capsuleEntity.position - capsuleEntity.capsule_direction * capsuleEntity.capsule_half_length;
+	Vector2 bottom = capsuleEntity.position - capsuleEntity.direction * capsuleEntity.capsule_half_length;
 
 	Vector2 closestPoint = Vector2ProjectPointLine(circleEntity.position, bottom, top);
 	float distanceSquared = Vector2DistanceSqr(circleEntity.position, closestPoint);
@@ -573,25 +567,98 @@ void HitTestNone(Entity& entityA, Entity& entityB, Vector2* mtv) {
 }
 void PlaneCircleCollision(Entity& planeEntity, Entity& circleEntity, Vector2* mtv) {
 	// Implement collision logic between a plane and a circle here
+
+	Vector2 AB = circleEntity.position - planeEntity.position;
+	planeEntity.direction = Vector2Normalize(planeEntity.end_pos - planeEntity.start_pos);
+	Vector2 plane_normal = { -planeEntity.direction.y, planeEntity.direction.x };
+	float distance = Vector2DotProduct(AB, plane_normal);
+	float magnitude = circleEntity.radius - distance;
+	Vector2 mtv_direction = plane_normal * magnitude;
+	if (distance < circleEntity.radius) {
+		if (mtv != nullptr) {
+			*mtv = mtv_direction;
+		}
+		if (circleEntity.apply_mtv) {
+
+			circleEntity.position += mtv_direction;
+			circleEntity.velocity *= -1.0f;
+		}
+	}
 }
 
 void PlaneBoxCollision(Entity& planeEntity, Entity& boxEntity, Vector2* mtv) {
 	// Implement collision logic between a plane and a box here
+	planeEntity.direction = Vector2Normalize(planeEntity.end_pos - planeEntity.start_pos);
+	Vector2 plane_normal = { -planeEntity.direction.y, planeEntity.direction.x };
+
+	Vector2 halfExtents = boxEntity.size * 0.5f;
+	Vector2 P = plane_normal * Vector2LengthSqr(halfExtents);
+	Vector2 point = boxEntity.position - P;
+
+	Rectangle bounds = BoxBoundsMath(boxEntity);
+	Vector2 boxMin = { bounds.x, bounds.y };
+	Vector2 boxMax = {
+		bounds.x + bounds.width,
+		bounds.y + bounds.height
+	};
+
+	Vector2 proj = Vector2Clamp(point, boxMin, boxMax);
+
+	Entity projectionCircle{}; //make circle collision entity to use existing circle-plane collision funcs
+	projectionCircle.position = proj;
+	projectionCircle.radius = 1.0f;
+	projectionCircle.apply_mtv = false;
+	Vector2 correction{};
+
+	PlaneCircleCollision(planeEntity, projectionCircle, &correction);
+
+	if (mtv != nullptr) {
+		*mtv = correction;
+	}
+
+	if (boxEntity.apply_mtv && Vector2LengthSqr(correction) > 0.0f) {
+		boxEntity.position += correction;
+		boxEntity.velocity *= -1.0f;
+	}
 }
 void PlaneCapsuleCollision(Entity& planeEntity, Entity& capsuleEntity, Vector2* mtv) {
 	// Implement collision logic between a plane and a capsule here
+	planeEntity.direction = Vector2Normalize(planeEntity.end_pos - planeEntity.start_pos);
+	Vector2 plane_normal = { -planeEntity.direction.y, planeEntity.direction.x };
+	Vector2 capsule_top = capsuleEntity.position + capsuleEntity.direction * capsuleEntity.capsule_half_length;
+	Vector2 capsule_bottom = capsuleEntity.position - capsuleEntity.direction * capsuleEntity.capsule_half_length;
+	float ma = Vector2DotProduct(capsule_top - planeEntity.position, plane_normal
+	);
+
+	float mb = Vector2DotProduct(capsule_bottom - planeEntity.position, plane_normal);
+	float m = ma < mb ? ma : mb;
+	
+	
+	float magnitude = capsuleEntity.radius - m;
+	Vector2 mtv_direction = plane_normal * magnitude;
+	if (m < capsuleEntity.radius) {
+		if (mtv != nullptr) {
+			*mtv = mtv_direction;
+		}
+		if (capsuleEntity.apply_mtv) {
+
+			capsuleEntity.position += mtv_direction;
+			capsuleEntity.velocity *= -1.0f;
+		}
+	}
+
 }
 void PlanePlaneCollision(Entity& planeEntity1, Entity& planeEntity2, Vector2* mtv) {
-	// Implement collision logic between two planes here
+	// no need for this yet.
 }
 void CapsulePlaneCollision(Entity& capsuleEntity, Entity& planeEntity, Vector2* mtv) {
-	// Implement collision logic between a capsule and a plane here
+	PlaneCapsuleCollision(planeEntity, capsuleEntity, mtv);
 }
 void CirclePlaneCollision(Entity& circleEntity, Entity& planeEntity, Vector2* mtv) {
-	// Implement collision logic between a circle and a plane here
+	PlaneCircleCollision(planeEntity, circleEntity, mtv);
 }
 void BoxPlaneCollision(Entity& boxEntity, Entity& planeEntity, Vector2* mtv) {
-	// Implement collision logic between a box and a plane here
+	PlaneBoxCollision(planeEntity, boxEntity, mtv);
 }
 using CollisionFunc = void(*)(Entity&, Entity&, Vector2* mtv);
 
@@ -620,10 +687,10 @@ void DrawBoxEntity(Entity& entity) {
 void DrawCapsuleEntity(Entity& entity) {
 	
 
-	float rotation_angle = Vector2Angle(Vector2UnitX, entity.capsule_direction) * RAD2DEG;
+	float rotation_angle = Vector2Angle(Vector2UnitX, entity.direction) * RAD2DEG;
 
-	Vector2 top = entity.position + entity.capsule_direction * entity.capsule_half_length;
-	Vector2 bottom = entity.position - entity.capsule_direction * entity.capsule_half_length;
+	Vector2 top = entity.position + entity.direction * entity.capsule_half_length;
+	Vector2 bottom = entity.position - entity.direction * entity.capsule_half_length;
 	
 	
 
@@ -641,22 +708,28 @@ void DrawCapsuleEntity(Entity& entity) {
 
 	if (TESTING) {
 		DrawLineEx(entity.position, top, entity.capsule_half_length *0.1f, BLACK);
-		DrawLineEx(top, top + Vector2Rotate(entity.capsule_direction, 45.0f * DEG2RAD) * entity.radius, entity.radius * 0.1f, SKYBLUE);
+		DrawLineEx(top, top + Vector2Rotate(entity.direction, 45.0f * DEG2RAD) * entity.radius, entity.radius * 0.1f, SKYBLUE);
 		DrawCircleV(top, entity.radius * 0.25f, BLUE);
 		DrawCircleV(bottom, entity.radius * 0.25f, BLUE);
 	}
 
-
-
-
+}
+void DrawPlaneEntity(Entity& entity) {
+	if (entity.follows_mouse) {
+		entity.start_pos = entity.position - Vector2{ 800.0f, 0.0f };
+		entity.end_pos = entity.position + Vector2{ 800.0f, 0.0f };
+	}
+	DrawLineEx(entity.start_pos, entity.end_pos, 2.0f, entity.color);
 }
 
+
 using DrawFunc = void(*)(Entity&);
-DrawFunc drawFunctionTable[4] = {
+DrawFunc drawFunctionTable[5] = {
 	DrawNone,          // NONE
 	DrawCircleEntity,  // CIRCLE
 	DrawBoxEntity,     // BOX
-	DrawCapsuleEntity  // CAPSULE
+	DrawCapsuleEntity, // CAPSULE
+	DrawPlaneEntity    // PLANE
 };
 
 
@@ -775,7 +848,7 @@ int main()
 
 	// map because Elite Ball Knowledge
 	//That Ball knowledge being how much you hate maps
-	std::map<Collider, std::string> collider_to_map = { {NONE_SHAPE, "None"}, {CIRCLE, "Circle"}, {BOX, "Box"}, { CAPSULE, "Capsule" } };
+	std::map<Collider, std::string> collider_to_map = { {NONE_SHAPE, "None"}, {CIRCLE, "Circle"}, {BOX, "Box"}, { CAPSULE, "Capsule" }, { FLAT_PLANE, "Plane" } };
 
 
 	std::vector<Entity> all_entities;
@@ -785,14 +858,6 @@ int main()
 
 	//GameState
 	GameState game_state = MAIN;
-
-	//LMFAO Moment I realized I drifted too far from what youve been teaching this semester.
-	//If you dock marks for this crap I can't even be mad
-	//is it better to write bad code and learn from it or write good code and not learn anything? 
-	//probably better to just not write code at midnight.
-
-
-
 
 
 
@@ -806,13 +871,15 @@ int main()
 		user_test_entity.isActive = true;
 		user_test_entity.follows_mouse = true;
 		user_test_entity.apply_mtv = true;
-		user_test_entity.capsule_direction = Vector2Normalize({ 1.0f, 1.0f });
+		user_test_entity.direction = Vector2Normalize({ 1.0f, 1.0f });
 		user_test_entity.capsule_half_length = 30.0f;
 		user_test_entity.capsule_length = 60.0f;
 		user_test_entity.size = { 40.0f, 40.0f };
 		user_test_entity.name = "SmileyUser";
+		
+
 	Entity in_place_entity;
-	in_place_entity.position = { 100.0f, 300.0f };
+	in_place_entity.position = { 100.0f, 30.0f };
 	in_place_entity.radius = 25.0f;
 	in_place_entity.color = RED;
 	in_place_entity.entity_collider_type = CIRCLE;
@@ -820,16 +887,74 @@ int main()
 	in_place_entity.isActive = true;
 	in_place_entity.follows_mouse = false;
 	in_place_entity.apply_mtv = true;
-	in_place_entity.capsule_direction = Vector2Normalize({ 1.0f, 1.0f });
+	in_place_entity.direction = Vector2Normalize({ 1.0f, 1.0f });
 	in_place_entity.capsule_half_length = 30.0f;
 	in_place_entity.capsule_length = 60.0f;
 	in_place_entity.size = { 40.0f, 40.0f };
 	in_place_entity.name = "InPlaceObject";
-	
+	in_place_entity.start_pos = in_place_entity.position - Vector2{ 800.0f, 0.0f };
+	in_place_entity.end_pos = in_place_entity.position + Vector2{ 800.0f, 0.0f };
 	all_entities.push_back(user_test_entity);
-			
+	
+
 	//all_entities.push_back(in_place_entity);
 	all_entities.push_back(in_place_entity);
+
+
+
+
+	//lets make some WALLS Baby
+	// 
+	Entity LeftWall;
+	LeftWall.start_pos = { 5.0f, (float)GetScreenHeight() };
+	LeftWall.end_pos = { 5.0f, 0.0f};
+	LeftWall.color = BLACK;
+	LeftWall.entity_collider_type = FLAT_PLANE;
+	LeftWall.apply_mtv = false;
+	LeftWall.isActive = true;
+	LeftWall.name = "LeftWall";
+	LeftWall.entity_type = PLANE;
+
+	Entity RightWall;
+	RightWall.start_pos = { (float)GetScreenWidth() - 5.0f, 0.0f };
+	RightWall.end_pos = { (float)GetScreenWidth() - 5.0f, (float)GetScreenHeight() };
+	RightWall.color = BLACK;
+	RightWall.entity_collider_type = FLAT_PLANE;
+	RightWall.apply_mtv = false;
+	RightWall.isActive = true;
+	RightWall.name = "RightWall";
+	RightWall.entity_type = PLANE;
+	Entity TopWall;
+	TopWall.start_pos = { 0.0f, 5.0f };
+	TopWall.end_pos = { (float)GetScreenWidth(), 5.0f };
+	TopWall.color = BLACK;
+	TopWall.entity_collider_type = FLAT_PLANE;
+	TopWall.apply_mtv = false;
+	TopWall.isActive = true;
+	TopWall.name = "TopWall";
+	TopWall.entity_type = PLANE;
+	Entity BottomWall;	
+	BottomWall.start_pos = { (float)GetScreenWidth(), (float)GetScreenHeight() - 5.0f };
+	BottomWall.end_pos = { 0.0f, (float)GetScreenHeight() - 5.0f };
+	BottomWall.color = BLACK;
+	BottomWall.entity_collider_type = FLAT_PLANE;
+	BottomWall.apply_mtv = false;
+	BottomWall.isActive = true;
+	BottomWall.name = "BottomWall";
+	BottomWall.entity_type = PLANE;
+
+
+	TopWall.position = (TopWall.start_pos + TopWall.end_pos) * 0.5f;
+	BottomWall.position = (BottomWall.start_pos + BottomWall.end_pos) * 0.5f;
+	LeftWall.position = (LeftWall.start_pos + LeftWall.end_pos) * 0.5f;
+	RightWall.position = (RightWall.start_pos + RightWall.end_pos) * 0.5f;
+
+
+
+	all_entities.push_back(TopWall);
+	all_entities.push_back(BottomWall);
+	all_entities.push_back(LeftWall);
+	all_entities.push_back(RightWall);
 
 
 	int user_test_entity_arrInd{};
@@ -838,22 +963,22 @@ int main()
 	std::vector<GUIButtons> all_buttons;
 	std::vector<GUIButtons> top_row;
 	std::vector<GUIButtons> bot_row;
-	all_buttons.resize(8);
+	all_buttons.resize(10);
 
 	for (int i = 0; i < all_buttons.size(); i++) {
 		GUIButtons& newButton = all_buttons[i];
 		std::string append_letter{};
 		newButton.height = 80.0f;
 		newButton.width = 120.0f;
-		if (i < 4) {
-			newButton.position = { 100.0f + (i * 160), 20.0f };
+		if (i < 5) {
+			newButton.position = { 50.0f + (i * 160), 20.0f };
 			newButton.collider_to_use = (Collider)i;
 			append_letter = " A";
 			top_row.push_back(newButton);
 		}
 		else {
-			newButton.position = { 100.0f + ((i-4) * 160), 100.0f };
-			newButton.collider_to_use = (Collider)(i-4);
+			newButton.position = { 50.0f + ((i-5) * 160), 100.0f };
+			newButton.collider_to_use = (Collider)(i-5);
 			append_letter = " B";
 		}
 		newButton.button_text = collider_to_map[newButton.collider_to_use] + append_letter;
@@ -861,7 +986,7 @@ int main()
 		newButton.size = { newButton.width, newButton.height };
 		newButton.box = { newButton.position.x,newButton.position.y, newButton.size.x, newButton.size.y };
 		newButton.array_pointer = i; //I might use this later, not sure
-		if (i < 4) { //bad coding but last minute decision
+		if (i < 5) { //bad coding but last minute decision
 			top_row.push_back(newButton);
 		}
 		else {
