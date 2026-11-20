@@ -571,15 +571,37 @@ void HitTestNone(Entity& entityA, Entity& entityB, Vector2* mtv) {
 	// No collision logic for NONE shape
 	
 }
+void PlaneCircleCollision(Entity& planeEntity, Entity& circleEntity, Vector2* mtv) {
+	// Implement collision logic between a plane and a circle here
+}
 
+void PlaneBoxCollision(Entity& planeEntity, Entity& boxEntity, Vector2* mtv) {
+	// Implement collision logic between a plane and a box here
+}
+void PlaneCapsuleCollision(Entity& planeEntity, Entity& capsuleEntity, Vector2* mtv) {
+	// Implement collision logic between a plane and a capsule here
+}
+void PlanePlaneCollision(Entity& planeEntity1, Entity& planeEntity2, Vector2* mtv) {
+	// Implement collision logic between two planes here
+}
+void CapsulePlaneCollision(Entity& capsuleEntity, Entity& planeEntity, Vector2* mtv) {
+	// Implement collision logic between a capsule and a plane here
+}
+void CirclePlaneCollision(Entity& circleEntity, Entity& planeEntity, Vector2* mtv) {
+	// Implement collision logic between a circle and a plane here
+}
+void BoxPlaneCollision(Entity& boxEntity, Entity& planeEntity, Vector2* mtv) {
+	// Implement collision logic between a box and a plane here
+}
 using CollisionFunc = void(*)(Entity&, Entity&, Vector2* mtv);
 
-CollisionFunc collisionFunctionTable[4][4] = {
-	// NONE     CIRCLE                  BOX                  CAPSULE
-	{ HitTestNone, HitTestNone,          HitTestNone,       HitTestNone },        // NONE
-	{ HitTestNone, CircleCircleCollision,  CircleBoxCollision,  CircleCapsuleCollision }, // CIRCLE
-	{ HitTestNone, BoxCircleCollision,     BoxBoxCollision,     BoxCapsuleCollision },    // BOX
-	{ HitTestNone, CapsuleCircleCollision, CapsuleBoxCollision, CapsuleCapsuleCollision } // CAPSULE
+CollisionFunc collisionFunctionTable[5][5] = {
+	// NONE     CIRCLE                  BOX                  CAPSULE         PLANE
+	{ HitTestNone, HitTestNone,          HitTestNone,       HitTestNone,               HitTestNone },       
+	{ HitTestNone, CircleCircleCollision,  CircleBoxCollision,  CircleCapsuleCollision, CirclePlaneCollision }, // CIRCLE
+	{ HitTestNone, BoxCircleCollision,     BoxBoxCollision,     BoxCapsuleCollision,    BoxPlaneCollision },    // BOX
+	{ HitTestNone, CapsuleCircleCollision, CapsuleBoxCollision, CapsuleCapsuleCollision, CapsulePlaneCollision }, // CAPSULE
+	{ HitTestNone, PlaneCircleCollision, PlaneBoxCollision, PlaneCapsuleCollision, PlanePlaneCollision } // PLANE
 };
 
 //Drawing functions for different entity shapes
