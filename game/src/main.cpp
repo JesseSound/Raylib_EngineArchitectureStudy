@@ -2,6 +2,10 @@
 #include "raymath.h"
 #include "raygui.h"
 #include <algorithm>
+#include <cassert>
+#include <cfloat>
+#include <cmath>
+#include <string>
 #include <vector>
 #include <iostream>
 #include <map>
@@ -17,7 +21,7 @@ constexpr float BALL_RADIUS = 25.0f;
 constexpr Vector2 GRAVITY = { 0.0f, 19.6f };
 
 
-enum BulletShape: int {
+enum BulletShape : int {
 	NONE_BULLET,
 	CIRCLE_BULLET,
 	BOX_BULLET,
@@ -31,7 +35,7 @@ enum EntityType {
 	PILL,
 	PLANE
 };
-enum Collider: int {
+enum Collider : int {
 	NONE_SHAPE,
 	CIRCLE,
 	BOX,
@@ -43,57 +47,121 @@ struct Entity {
 	Vector2 start_pos{};
 	Vector2 end_pos{};
 	Vector2 velocity{};
-	
+
 	float radius = 0.0f; // For circle entities, 0 init for safety
 	Color color{};
 	bool isActive = false;
 	EntityType entity_type = NONE_ENTITY;
 	Collider entity_collider_type = NONE_SHAPE;
-	Vector2 size = {}; 
+	Vector2 size = {};
 	Vector2 direction{};
 	float capsule_half_length{};
 	float capsule_length{};
 	bool follows_mouse = false;
 	std::string name{};
 	bool apply_mtv = false;
+	float mass{};
+	float inverse_mass{};
+	float gravity_scale{};
 
 
-  
-
+	float restitution{}; // Coefficient of restitution for collision response
+	float friction{}; // Coefficient of friction for collision response
 };
 
+struct EntityHit {
+	Entity* a = nullptr;
+	Entity* b = nullptr;
+	Vector2 mtv = Vector2Zeros;
+};
+inline bool EntityIsMassInfinite(const Entity& entity) {
+	return entity.inverse_mass <= EPSILON;
+}
 
-
+float CalculateInverseMass(float mass) {
+	if (mass == 0.0f) {
+		return 0.0f;
+	}
+	return 1.0f / mass;
+} //stolen from https://github.com/gszauer/GamePhysicsCookbook/blob/master/Code/RigidbodyVolume.cpp
 // Game state enumeration for state machines
 enum GameState {
 	MAIN,
 	GAME_WIN,
-	GAME_LOSS
+	GAME_LOSS,
+	FORCES
 };
 
 enum WeaponType {
 	TARGETSHOT,
 	WIDESHOT,
-	
+
 };
 
 void SetupCalls() {
 	// Setup any necessary calls or initializations here
-    InitWindow(MAX_WINDOW_WIDTH, MAX_WINDOW_HEIGHT, "Made By Ur Mom");
-    InitAudioDevice();
-    SetTargetFPS(MAX_FPS);
+	InitWindow(MAX_WINDOW_WIDTH, MAX_WINDOW_HEIGHT, "I apologize for one big code file AGAIN");
+	InitAudioDevice();
+	SetTargetFPS(MAX_FPS);
 }
 
 
 RMAPI Vector2 Vector2ProjectPointLine(Vector2 point, Vector2 A, Vector2 B)
 {
 	Vector2 AB = (B - A);
-	float t = Vector2DotProduct((point - A), AB) / Vector2DotProduct(AB, AB);
+	float lengthSquared = Vector2DotProduct(AB, AB);
+	if (lengthSquared == 0.0f) return A;
+	float t = Vector2DotProduct((point - A), AB) / lengthSquared;
 	return A + (AB * Clamp(t, 0.0f, 1.0f));
 }
+RMAPI Vector2 Vector2Tangent(Vector2 velocity, Vector2 normal)
+{
+	float proj = Vector2DotProduct(velocity, normal);
+	return velocity - normal * proj;
+}
+
+void ApplyCollisionImpulse(Entity& a, Entity& b, Vector2 mtv) {
+	// Slides 31-32: project the relative velocity onto the MTV direction.
+	float inv_mass_sum = a.inverse_mass + b.inverse_mass;
+	assert(inv_mass_sum > EPSILON);
+	Vector2 n = Vector2Normalize(mtv);
+	Vector2 vr = a.velocity - b.velocity;
+	float proj_vn = Vector2DotProduct(vr, n);
+	if (proj_vn > 0.0f) return;
+
+	// Slide 33: normal impulse (bounce).
+	float e = std::min(a.restitution, b.restitution);
+	float j = -(1.0f + e) * proj_vn / inv_mass_sum;
+	Vector2 impulse = n * j;
+	a.velocity += impulse * a.inverse_mass;
+	b.velocity -= impulse * b.inverse_mass;
+
+	// Slides 35-37: friction uses the part of vr along the surface.
+	Vector2 tangent = Vector2Tangent(vr, n);
+	if (Vector2LengthSqr(tangent) <= EPSILON * EPSILON) return;
+	tangent = Vector2Normalize(tangent);
+	float jt = -Vector2DotProduct(vr, tangent) / inv_mass_sum;
+	float f = sqrtf(a.friction * b.friction);
+	jt = Clamp(jt, -j * f, j * f);
+	Vector2 ti = tangent * jt;
+	a.velocity += ti * a.inverse_mass;
+	b.velocity -= ti * b.inverse_mass;
+}
+
+void ApplyCollisionMtv(Entity& a, Entity& b, Vector2 mtv) {
+	// A is dynamic. Slide 16 gives it the full MTV against a static B.
+	if (EntityIsMassInfinite(b)) {
+		a.position += mtv;
+	}
+	else {
+		a.position += mtv * 0.5f;
+		b.position -= mtv * 0.5f;
+	}
+}
+
 void NearestPointsOnLines(Vector2 bot1, Vector2 top1, Vector2 bot2, Vector2 top2, Vector2* nearestPoint1, Vector2* nearestPoint2) {
 
-	
+
 
 	{
 		Vector2 A = Vector2ProjectPointLine(top1, bot2, top2);
@@ -117,16 +185,16 @@ void NearestPointsOnLines(Vector2 bot1, Vector2 top1, Vector2 bot2, Vector2 top2
 		DrawCircleV(*nearestPoint1, 5.0f, GREEN);
 		DrawCircleV(*nearestPoint2, 5.0f, BLUE);
 	}
-	
+
 
 }
 //save typing time by making code reusable 
-Rectangle BoxBoundsMath(Entity& boxEntity) {
+Rectangle BoxBoundsMath(const Entity& boxEntity) {
 	return { boxEntity.position.x - boxEntity.size.x / 2, boxEntity.position.y - boxEntity.size.y / 2, boxEntity.size.x, boxEntity.size.y };
 }
 
 
-void NearestVerticesOnBoxToCapsule(Entity& boxEntity, Entity& capsuleEntity, Vector2* nearestVertex, Vector2* nearestPointOnCapsule) {
+void NearestVerticesOnBoxToCapsule(const Entity& boxEntity, const Entity& capsuleEntity, Vector2* nearestVertex, Vector2* nearestPointOnCapsule) {
 	// Calculate the top and bottom points of the capsule
 	Vector2 top = capsuleEntity.position + capsuleEntity.direction * capsuleEntity.capsule_half_length;
 	Vector2 bottom = capsuleEntity.position - capsuleEntity.direction * capsuleEntity.capsule_half_length;
@@ -162,7 +230,7 @@ void NearestVerticesOnBoxToCapsule(Entity& boxEntity, Entity& capsuleEntity, Vec
 }
 
 //seperated due to length
-bool CheckCapsuleBox(Entity& capsuleEntity, Entity& boxEntity) {
+bool CheckCapsuleBox(const Entity& capsuleEntity, const Entity& boxEntity) {
 
 	Vector2 top = capsuleEntity.position + capsuleEntity.direction * capsuleEntity.capsule_half_length;
 
@@ -176,20 +244,20 @@ bool CheckCapsuleBox(Entity& capsuleEntity, Entity& boxEntity) {
 	Vector2 nearestVertex;
 	Vector2 nearestCapsulePoint;
 
-	NearestVerticesOnBoxToCapsule(boxEntity,capsuleEntity,&nearestVertex,&nearestCapsulePoint);
+	NearestVerticesOnBoxToCapsule(boxEntity, capsuleEntity, &nearestVertex, &nearestCapsulePoint);
 
 	float minDistanceSquared = Vector2DistanceSqr(nearestVertex, nearestCapsulePoint);
 
-	
+
 	Vector2 closestTop = Vector2Clamp(top, boxMin, boxMax);
 	Vector2 closestBottom = Vector2Clamp(bottom, boxMin, boxMax);
 
-	minDistanceSquared = std::min(minDistanceSquared,Vector2DistanceSqr(top, closestTop));
+	minDistanceSquared = std::min(minDistanceSquared, Vector2DistanceSqr(top, closestTop));
 
-	minDistanceSquared = std::min(minDistanceSquared,Vector2DistanceSqr(bottom, closestBottom));
+	minDistanceSquared = std::min(minDistanceSquared, Vector2DistanceSqr(bottom, closestBottom));
 
-	
-	if (CheckCollisionPointRec(top, box) ||CheckCollisionPointRec(bottom, box)) {
+
+	if (CheckCollisionPointRec(top, box) || CheckCollisionPointRec(bottom, box)) {
 		return true;
 	}
 
@@ -203,13 +271,13 @@ bool CheckCapsuleBox(Entity& capsuleEntity, Entity& boxEntity) {
 	for (int i = 0; i < 4; i++) {
 		Vector2 intersection;
 
-		if (CheckCollisionLines(bottom, top,corners[i], corners[(i + 1) % 4],&intersection)) {
+		if (CheckCollisionLines(bottom, top, corners[i], corners[(i + 1) % 4], &intersection)) {
 			return true;
 		}
 	}
 
-	
-	return minDistanceSquared <=capsuleEntity.radius * capsuleEntity.radius;
+
+	return minDistanceSquared <= capsuleEntity.radius * capsuleEntity.radius;
 }
 
 
@@ -220,13 +288,8 @@ bool CollideWithGround(const Vector2& position, const Rectangle& ground) {
 
 // Setting Up Function Tables. I 
 
-void CircleBoxCollision(Entity& circleEntity, Entity& boxEntity, Vector2* mtv) {
-
-	if (!circleEntity.apply_mtv && !boxEntity.apply_mtv) {
-		circleEntity.isActive = false;
-		boxEntity.isActive = false;
-		return;
-	}
+// The table reports overlap and writes the MTV that moves its first entity out of the second.
+bool CircleBoxCollision(const Entity& circleEntity, const Entity& boxEntity, Vector2& mtv) {
 	// Box positions represent their centers.
 	Rectangle box = BoxBoundsMath(boxEntity);
 
@@ -245,7 +308,7 @@ void CircleBoxCollision(Entity& circleEntity, Entity& boxEntity, Vector2* mtv) {
 	float radius = circleEntity.radius;
 
 	if (distanceSquared > radius * radius) {
-		return;
+		return false;
 	}
 
 
@@ -284,87 +347,40 @@ void CircleBoxCollision(Entity& circleEntity, Entity& boxEntity, Vector2* mtv) {
 		overlap = nearestFace + radius;
 	}
 
-	Vector2 correction = Vector2Scale(direction, overlap);
-
-	if (mtv != nullptr) {
-		*mtv = correction;
-	}
-
-	bool moveBoth = circleEntity.apply_mtv && boxEntity.apply_mtv;
-	Vector2 movement = Vector2Scale(correction,  1.0f);
-
-	if (circleEntity.apply_mtv) {
-		circleEntity.position = circleEntity.position + movement; 
-		circleEntity.velocity *= 1;
-	}
-
-	if (boxEntity.apply_mtv) {
-		boxEntity.position = boxEntity.position - movement;
-		circleEntity.velocity *= 1;
-	}
+	mtv = Vector2Scale(direction, overlap);
+	return true;
 }
-void CircleCircleCollision(Entity& circleEntityA, Entity& circleEntityB, Vector2* mtv) {
-	if (!circleEntityA.apply_mtv && !circleEntityB.apply_mtv) {
-		
-		if (CheckCollisionCircles(circleEntityA.position, circleEntityA.radius, circleEntityB.position, circleEntityB.radius)) {
-			circleEntityA.isActive = false;
-			circleEntityB.isActive = false;
-		}
-		
-	} else{ 
-		float distance = Vector2Distance(circleEntityA.position, circleEntityB.position);
-		float radiiSum = circleEntityA.radius + circleEntityB.radius;
-		Vector2 mtv_direction = Vector2Subtract(circleEntityA.position, circleEntityB.position);
-		if (Vector2Length(mtv_direction) > 0) {
-			mtv_direction = Vector2Normalize(mtv_direction);
-		}
-		float magnitude = radiiSum - distance;
-		bool collision = distance < radiiSum;
-		if (collision && mtv != nullptr) {
-			*mtv = Vector2Scale(mtv_direction, magnitude);
-			circleEntityA.position = circleEntityA.position + *mtv;
-			circleEntityB.position = circleEntityB.position - *mtv;
-			circleEntityA.velocity *= -1;
-			circleEntityB.velocity *= -1;
-		}
-	}
-}
-void BoxBoxCollision(Entity& boxEntityA, Entity& boxEntityB, Vector2* mtv) {
+bool CircleCircleCollision(const Entity& a, const Entity& b, Vector2& mtv) {
+	Vector2 difference = a.position - b.position;
+	float distance = Vector2Length(difference);
+	float overlap = a.radius + b.radius - distance;
+	if (overlap < 0.0f) return false;
 
-	if (CheckCollisionRecs(BoxBoundsMath(boxEntityA), BoxBoundsMath(boxEntityB))) {
-		if (!boxEntityA.apply_mtv && !boxEntityB.apply_mtv) {
-			boxEntityA.isActive = false;
-			boxEntityB.isActive = false;
-		}
-		else {
-			Vector2 difference = Vector2Subtract(boxEntityA.position, boxEntityB.position);
-
-			float overlapX = (boxEntityA.size.x + boxEntityB.size.x) * 0.5f - fabsf(difference.x);
-			float overlapY = (boxEntityA.size.y + boxEntityB.size.y) * 0.5f - fabsf(difference.y);
-
-			Vector2 correction{};
-
-			if (overlapX < overlapY) {
-				correction.x = difference.x < 0.0f ? -overlapX : overlapX;
-			}
-			else {
-				correction.y = difference.y < 0.0f ? -overlapY : overlapY;
-			}
-
-			if (mtv != nullptr) {
-				*mtv = correction;
-			}
-			Vector2 movement = Vector2Scale(correction, 1.0f);
-			boxEntityA.position = boxEntityA.position + movement;
-			boxEntityB.position = boxEntityB.position- movement;
-			boxEntityA.velocity *= -1;
-			boxEntityB.velocity *= -1;
-		}
-	}
+	Vector2 direction = distance > 0.0f ? Vector2Normalize(difference) : Vector2UnitX;
+	mtv = direction * overlap;
+	return true;
 }
 
-void CapsuleCapsuleCollision(Entity& capsuleEntityA, Entity& capsuleEntityB, Vector2* mtv) {
+bool BoxBoxCollision(const Entity& boxEntityA, const Entity& boxEntityB, Vector2& mtv) {
+	if (!CheckCollisionRecs(BoxBoundsMath(boxEntityA), BoxBoundsMath(boxEntityB))) return false;
+	Vector2 difference = Vector2Subtract(boxEntityA.position, boxEntityB.position);
 
+	float overlapX = (boxEntityA.size.x + boxEntityB.size.x) * 0.5f - fabsf(difference.x);
+	float overlapY = (boxEntityA.size.y + boxEntityB.size.y) * 0.5f - fabsf(difference.y);
+
+	mtv = {};
+
+	if (overlapX < overlapY) {
+		mtv.x = difference.x < 0.0f ? -overlapX : overlapX;
+	}
+	else {
+		mtv.y = difference.y < 0.0f ? -overlapY : overlapY;
+	}
+
+	return true;
+}
+
+bool CapsuleCapsuleCollision(const Entity& capsuleEntityA, const Entity& capsuleEntityB, Vector2& mtv) {
 	Vector2 topA = capsuleEntityA.position + capsuleEntityA.direction * capsuleEntityA.capsule_half_length;
 	Vector2 bottomA = capsuleEntityA.position - capsuleEntityA.direction * capsuleEntityA.capsule_half_length;
 	Vector2 topB = capsuleEntityB.position + capsuleEntityB.direction * capsuleEntityB.capsule_half_length;
@@ -372,225 +388,149 @@ void CapsuleCapsuleCollision(Entity& capsuleEntityA, Entity& capsuleEntityB, Vec
 	Vector2 np1 = capsuleEntityA.position;
 	Vector2 np2 = capsuleEntityB.position;
 	NearestPointsOnLines(bottomA, topA, bottomB, topB, &np1, &np2);
-	
-	if (CheckCollisionCircles(np1, capsuleEntityA.radius, np2, capsuleEntityB.radius)) {
-		if (capsuleEntityA.apply_mtv && capsuleEntityB.apply_mtv && mtv != nullptr) {
-			Vector2 mtv_direction = np1 - np2;
-			if (Vector2Length(mtv_direction) > 0) {
-				mtv_direction = Vector2Normalize(mtv_direction);
-			}
-			float distance = Vector2Distance(np1, np2);
-			float radiiSum = capsuleEntityA.radius + capsuleEntityB.radius;
-			float magnitude = radiiSum - distance;
-			*mtv = Vector2Scale(mtv_direction, magnitude);
-			capsuleEntityA.position = capsuleEntityA.position + *mtv;
-			capsuleEntityB.position = capsuleEntityB.position- *mtv;
-			capsuleEntityA.velocity *= -1;
-			capsuleEntityB.velocity *= -1;
-		}
-		else {
-			capsuleEntityA.isActive = false;
-			capsuleEntityB.isActive = false;
-		}
-	}
+
+	Vector2 difference = np1 - np2;
+	float distance = Vector2Length(difference);
+	float overlap = capsuleEntityA.radius + capsuleEntityB.radius - distance;
+	if (overlap < 0.0f) return false;
+	Vector2 direction = distance > 0.0f ? Vector2Normalize(difference) : Vector2UnitX;
+	mtv = direction * overlap;
+	return true;
 }
 
-
-
-void CapsuleBoxCollision(Entity& capsuleEntity, Entity& boxEntity, Vector2* mtv) {
-
-	
-	if (CheckCapsuleBox(capsuleEntity, boxEntity)) {
-		if (!capsuleEntity.apply_mtv && !boxEntity.apply_mtv) {
-			capsuleEntity.isActive = false;
-			boxEntity.isActive = false;
-			return;
-		}
-		else {
-			Vector2 top = capsuleEntity.position + capsuleEntity.direction * capsuleEntity.capsule_half_length;
-			Vector2 bottom = capsuleEntity.position - capsuleEntity.direction * capsuleEntity.capsule_half_length;
-
-			Rectangle box = BoxBoundsMath(boxEntity);
-			Vector2 boxMin = { box.x, box.y };
-			Vector2 boxMax = { box.x + box.width, box.y + box.height };
-
-			bool insideBox = CheckCollisionPointRec(top, box) || CheckCollisionPointRec(bottom, box);
-
-			Vector2 corners[4] = {
-				{ boxMin.x, boxMin.y },
-				{ boxMax.x, boxMin.y },
-				{ boxMax.x, boxMax.y },
-				{ boxMin.x, boxMax.y }
-			};
-
-			for (int i = 0; i < 4; i++) {
-				Vector2 intersection{};
-
-				if (CheckCollisionLines(bottom, top, corners[i], corners[(i + 1) % 4], &intersection)) {
-					insideBox = true;
-					break;
-				}
-			}
-
-			Vector2 correction{};
-
-			if (insideBox) {
-				// Find the outside edges of the capsule.
-				float capsuleLeft = std::min(top.x, bottom.x) - capsuleEntity.radius;
-				float capsuleRight = std::max(top.x, bottom.x) + capsuleEntity.radius;
-				float capsuleTop = std::min(top.y, bottom.y) - capsuleEntity.radius;
-				float capsuleBottom = std::max(top.y, bottom.y) + capsuleEntity.radius;
-
-				// Find the shortest push out through a box side.
-				float overlap = capsuleRight - boxMin.x;
-				Vector2 direction = { -1.0f, 0.0f };
-
-				float right = boxMax.x - capsuleLeft;
-				if (right < overlap) {
-					overlap = right;
-					direction = { 1.0f, 0.0f };
-				}
-
-				float up = capsuleBottom - boxMin.y;
-				if (up < overlap) {
-					overlap = up;
-					direction = { 0.0f, -1.0f };
-				}
-
-				float down = boxMax.y - capsuleTop;
-				if (down < overlap) {
-					overlap = down;
-					direction = { 0.0f, 1.0f };
-				}
-
-				correction = Vector2Scale(direction, overlap);
-			}
-			else {
-				Vector2 nearestBoxPoint{};
-				Vector2 nearestCapsulePoint{};
-
-				NearestVerticesOnBoxToCapsule(boxEntity, capsuleEntity, &nearestBoxPoint, &nearestCapsulePoint);
-
-				float minDistanceSqrd = Vector2DistanceSqr(nearestBoxPoint, nearestCapsulePoint);
-
-				// Compare the top against the box
-				Vector2 closestTop = Vector2Clamp(top, boxMin, boxMax);
-				float topDistanceSquared = Vector2DistanceSqr(top, closestTop);
-
-				if (topDistanceSquared < minDistanceSqrd) {
-					minDistanceSqrd = topDistanceSquared;
-					nearestBoxPoint = closestTop;
-					nearestCapsulePoint = top;
-				}
-
-				// Compare the bottom against the box
-				Vector2 closestBottom = Vector2Clamp(bottom, boxMin, boxMax);
-				float bottomDistanceSquared = Vector2DistanceSqr(bottom, closestBottom);
-
-				if (bottomDistanceSquared < minDistanceSqrd) {
-					minDistanceSqrd = bottomDistanceSquared;
-					nearestBoxPoint = closestBottom;
-					nearestCapsulePoint = bottom;
-				}
-
-				if (minDistanceSqrd <= 0.0f) {
-					return;
-				}
-
-				float distance = sqrtf(minDistanceSqrd);
-				float overlap = capsuleEntity.radius - distance;
-
-				if (overlap <= 0.0f) {
-					return;
-				}
-
-				Vector2 direction = Vector2Scale(nearestCapsulePoint - nearestBoxPoint, 1.0f / distance);
-				correction = Vector2Scale(direction, overlap);
-			}
-
-			//if i dont wrap it I get a "de-referencing nullptr" error??? 
-			//wrap it before you tap it
-			if (mtv != nullptr) {
-				*mtv = correction;
-			}
-				Vector2 movement = Vector2Scale(correction, 0.5f);
-				capsuleEntity.position = capsuleEntity.position + movement;
-				capsuleEntity.velocity *= -1;
-				boxEntity.position = boxEntity.position - movement;
-				boxEntity.velocity *= -1;
-		}
-	}
-}
-
-void BoxCapsuleCollision(Entity& boxEntity, Entity& capsuleEntity, Vector2* mtv) {
-	CapsuleBoxCollision(capsuleEntity, boxEntity, mtv);
-}
-void CircleCapsuleCollision(Entity& circleEntity, Entity& capsuleEntity, Vector2* mtv) {
-	//1)
+bool CapsuleBoxCollision(const Entity& capsuleEntity, const Entity& boxEntity, Vector2& mtv) {
+	if (!CheckCapsuleBox(capsuleEntity, boxEntity)) return false;
 	Vector2 top = capsuleEntity.position + capsuleEntity.direction * capsuleEntity.capsule_half_length;
-	//2)
 	Vector2 bottom = capsuleEntity.position - capsuleEntity.direction * capsuleEntity.capsule_half_length;
 
+	Rectangle box = BoxBoundsMath(boxEntity);
+	Vector2 boxMin = { box.x, box.y };
+	Vector2 boxMax = { box.x + box.width, box.y + box.height };
+
+	bool insideBox = CheckCollisionPointRec(top, box) || CheckCollisionPointRec(bottom, box);
+
+	Vector2 corners[4] = {
+		{ boxMin.x, boxMin.y },
+		{ boxMax.x, boxMin.y },
+		{ boxMax.x, boxMax.y },
+		{ boxMin.x, boxMax.y }
+	};
+
+	for (int i = 0; i < 4; i++) {
+		Vector2 intersection{};
+
+		if (CheckCollisionLines(bottom, top, corners[i], corners[(i + 1) % 4], &intersection)) {
+			insideBox = true;
+			break;
+		}
+	}
+
+
+	if (insideBox) {
+		// Find the outside edges of the capsule.
+		float capsuleLeft = std::min(top.x, bottom.x) - capsuleEntity.radius;
+		float capsuleRight = std::max(top.x, bottom.x) + capsuleEntity.radius;
+		float capsuleTop = std::min(top.y, bottom.y) - capsuleEntity.radius;
+		float capsuleBottom = std::max(top.y, bottom.y) + capsuleEntity.radius;
+
+		// Find the shortest push out through a box side.
+		float overlap = capsuleRight - boxMin.x;
+		Vector2 direction = { -1.0f, 0.0f };
+
+		float right = boxMax.x - capsuleLeft;
+		if (right < overlap) {
+			overlap = right;
+			direction = { 1.0f, 0.0f };
+		}
+
+		float up = capsuleBottom - boxMin.y;
+		if (up < overlap) {
+			overlap = up;
+			direction = { 0.0f, -1.0f };
+		}
+
+		float down = boxMax.y - capsuleTop;
+		if (down < overlap) {
+			overlap = down;
+			direction = { 0.0f, 1.0f };
+		}
+
+		mtv = Vector2Scale(direction, overlap);
+	}
+	else {
+		Vector2 nearestBoxPoint{};
+		Vector2 nearestCapsulePoint{};
+
+		NearestVerticesOnBoxToCapsule(boxEntity, capsuleEntity, &nearestBoxPoint, &nearestCapsulePoint);
+
+		float minDistanceSqrd = Vector2DistanceSqr(nearestBoxPoint, nearestCapsulePoint);
+
+		// Compare the top against the box
+		Vector2 closestTop = Vector2Clamp(top, boxMin, boxMax);
+		float topDistanceSquared = Vector2DistanceSqr(top, closestTop);
+
+		if (topDistanceSquared < minDistanceSqrd) {
+			minDistanceSqrd = topDistanceSquared;
+			nearestBoxPoint = closestTop;
+			nearestCapsulePoint = top;
+		}
+
+		// Compare the bottom against the box
+		Vector2 closestBottom = Vector2Clamp(bottom, boxMin, boxMax);
+		float bottomDistanceSquared = Vector2DistanceSqr(bottom, closestBottom);
+
+		if (bottomDistanceSquared < minDistanceSqrd) {
+			minDistanceSqrd = bottomDistanceSquared;
+			nearestBoxPoint = closestBottom;
+			nearestCapsulePoint = bottom;
+		}
+
+		if (minDistanceSqrd <= 0.0f) {
+			return false;
+		}
+
+		float distance = sqrtf(minDistanceSqrd);
+		float overlap = capsuleEntity.radius - distance;
+
+		if (overlap <= 0.0f) {
+			return false;
+		}
+
+		Vector2 direction = Vector2Scale(nearestCapsulePoint - nearestBoxPoint, 1.0f / distance);
+		mtv = Vector2Scale(direction, overlap);
+	}
+
+	return true;
+}
+
+bool CircleCapsuleCollision(const Entity& circleEntity, const Entity& capsuleEntity, Vector2& mtv) {
+	Vector2 top = capsuleEntity.position + capsuleEntity.direction * capsuleEntity.capsule_half_length;
+	Vector2 bottom = capsuleEntity.position - capsuleEntity.direction * capsuleEntity.capsule_half_length;
 	Vector2 closestPoint = Vector2ProjectPointLine(circleEntity.position, bottom, top);
-	float distanceSquared = Vector2DistanceSqr(circleEntity.position, closestPoint);
-	float radiiSum = circleEntity.radius + capsuleEntity.radius;
-	if (distanceSquared <= radiiSum * radiiSum){
-
-
-
-		float distance = sqrtf(distanceSquared);
-		float overlap = radiiSum - distance;
-		Vector2 mtv_direction = Vector2Normalize(Vector2Subtract(circleEntity.position, closestPoint));
-		if (!capsuleEntity.apply_mtv && !circleEntity.apply_mtv) {
-			circleEntity.isActive = false;
-			capsuleEntity.isActive = false;
-		}
-		else
-		{
-			*mtv = Vector2Scale(mtv_direction, overlap);
-			capsuleEntity.position = capsuleEntity.position - *mtv;
-			circleEntity.position = circleEntity.position+ *mtv;
-			capsuleEntity.velocity *= -1;
-			circleEntity.velocity *= -1;
-		}
-	}
+	Vector2 difference = circleEntity.position - closestPoint;
+	float distance = Vector2Length(difference);
+	float overlap = circleEntity.radius + capsuleEntity.radius - distance;
+	if (overlap < 0.0f) return false;
+	Vector2 direction = distance > 0.0f ? Vector2Normalize(difference)
+		: Vector2Rotate(capsuleEntity.direction, PI * 0.5f);
+	if (Vector2LengthSqr(direction) == 0.0f) direction = Vector2UnitX;
+	mtv = direction * overlap;
+	return true;
 }
-void CapsuleCircleCollision(Entity& capsuleEntity, Entity& circleEntity, Vector2* mtv) {
-	CircleCapsuleCollision(circleEntity, capsuleEntity, mtv);
-}
-void BoxCircleCollision(Entity& boxEntity, Entity& circleEntity, Vector2* mtv) {
-	CircleBoxCollision(circleEntity, boxEntity, mtv);
-}
-void HitTestNone(Entity& entityA, Entity& entityB, Vector2* mtv) {
-	// No collision logic for NONE shape
-	
-}
-void PlaneCircleCollision(Entity& planeEntity, Entity& circleEntity, Vector2* mtv) {
-	// Implement collision logic between a plane and a circle here
-
+bool CirclePlaneCollision(const Entity& circleEntity, const Entity& planeEntity, Vector2& mtv) {
 	Vector2 AB = circleEntity.position - planeEntity.position;
-	planeEntity.direction = Vector2Normalize(planeEntity.end_pos - planeEntity.start_pos);
-	Vector2 plane_normal = { -planeEntity.direction.y, planeEntity.direction.x };
+	Vector2 direction = Vector2Normalize(planeEntity.end_pos - planeEntity.start_pos);
+	Vector2 plane_normal = { -direction.y, direction.x };
 	float distance = Vector2DotProduct(AB, plane_normal);
-	float magnitude = circleEntity.radius - distance;
-	Vector2 mtv_direction = plane_normal * magnitude;
-	if (distance < circleEntity.radius) {
-		if (mtv != nullptr) {
-			*mtv = mtv_direction;
-		}
-		if (circleEntity.apply_mtv) {
+	if (distance >= circleEntity.radius) return false;
 
-			circleEntity.position += mtv_direction;
-			circleEntity.velocity *= -1.0f;
-		}
-	}
+	mtv = plane_normal * (circleEntity.radius - distance);
+	return true;
 }
 
-void PlaneBoxCollision(Entity& planeEntity, Entity& boxEntity, Vector2* mtv) {
-	// Implement collision logic between a plane and a box here
-	planeEntity.direction = Vector2Normalize(planeEntity.end_pos - planeEntity.start_pos);
-	Vector2 plane_normal = { -planeEntity.direction.y, planeEntity.direction.x };
-
+bool BoxPlaneCollision(const Entity& boxEntity, const Entity& planeEntity, Vector2& mtv) {
+	Vector2 direction = Vector2Normalize(planeEntity.end_pos - planeEntity.start_pos);
+	Vector2 plane_normal = { -direction.y, direction.x };
 	Vector2 halfExtents = boxEntity.size * 0.5f;
 	Vector2 P = plane_normal * Vector2LengthSqr(halfExtents);
 	Vector2 point = boxEntity.position - P;
@@ -607,69 +547,83 @@ void PlaneBoxCollision(Entity& planeEntity, Entity& boxEntity, Vector2* mtv) {
 	Entity projectionCircle{}; //make circle collision entity to use existing circle-plane collision funcs
 	projectionCircle.position = proj;
 	projectionCircle.radius = 1.0f;
-	projectionCircle.apply_mtv = false;
-	Vector2 correction{};
-
-	PlaneCircleCollision(planeEntity, projectionCircle, &correction);
-
-	if (mtv != nullptr) {
-		*mtv = correction;
-	}
-
-	if (boxEntity.apply_mtv && Vector2LengthSqr(correction) > 0.0f) {
-		boxEntity.position += correction;
-		boxEntity.velocity *= -1.0f;
-	}
+	return CirclePlaneCollision(projectionCircle, planeEntity, mtv);
 }
-void PlaneCapsuleCollision(Entity& planeEntity, Entity& capsuleEntity, Vector2* mtv) {
-	// Implement collision logic between a plane and a capsule here
-	planeEntity.direction = Vector2Normalize(planeEntity.end_pos - planeEntity.start_pos);
-	Vector2 plane_normal = { -planeEntity.direction.y, planeEntity.direction.x };
-	Vector2 capsule_top = capsuleEntity.position + capsuleEntity.direction * capsuleEntity.capsule_half_length;
-	Vector2 capsule_bottom = capsuleEntity.position - capsuleEntity.direction * capsuleEntity.capsule_half_length;
-	float ma = Vector2DotProduct(capsule_top - planeEntity.position, plane_normal
-	);
 
-	float mb = Vector2DotProduct(capsule_bottom - planeEntity.position, plane_normal);
-	float m = ma < mb ? ma : mb;
-	
-	
-	float magnitude = capsuleEntity.radius - m;
-	Vector2 mtv_direction = plane_normal * magnitude;
-	if (m < capsuleEntity.radius) {
-		if (mtv != nullptr) {
-			*mtv = mtv_direction;
-		}
-		if (capsuleEntity.apply_mtv) {
+bool CapsulePlaneCollision(const Entity& capsuleEntity, const Entity& planeEntity, Vector2& mtv) {
+	Vector2 direction = Vector2Normalize(planeEntity.end_pos - planeEntity.start_pos);
+	Vector2 plane_normal = { -direction.y, direction.x };
+	Vector2 top = capsuleEntity.position + capsuleEntity.direction * capsuleEntity.capsule_half_length;
+	Vector2 bottom = capsuleEntity.position - capsuleEntity.direction * capsuleEntity.capsule_half_length;
+	float ma = Vector2DotProduct(top - planeEntity.position, plane_normal);
+	float mb = Vector2DotProduct(bottom - planeEntity.position, plane_normal);
+	float distance = std::min(ma, mb);
+	if (distance >= capsuleEntity.radius) return false;
+	mtv = plane_normal * (capsuleEntity.radius - distance);
+	return true;
+}
 
-			capsuleEntity.position += mtv_direction;
-			capsuleEntity.velocity *= -1.0f;
-		}
-	}
+using CollisionFunc = bool(*)(const Entity&, const Entity&, Vector2& mtv);
 
+// Reuse the same shape math in the opposite table cell. The MTV changes sign when A and B swap.
+template<CollisionFunc detect>
+bool ReverseCollision(const Entity& a, const Entity& b, Vector2& mtv) {
+	if (!detect(b, a, mtv)) return false;
+	mtv *= -1.0f;
+	return true;
 }
-void PlanePlaneCollision(Entity& planeEntity1, Entity& planeEntity2, Vector2* mtv) {
-	// no need for this yet.
+
+bool HitTestNone(const Entity&, const Entity&, Vector2&) {
+	return false;
 }
-void CapsulePlaneCollision(Entity& capsuleEntity, Entity& planeEntity, Vector2* mtv) {
-	PlaneCapsuleCollision(planeEntity, capsuleEntity, mtv);
-}
-void CirclePlaneCollision(Entity& circleEntity, Entity& planeEntity, Vector2* mtv) {
-	PlaneCircleCollision(planeEntity, circleEntity, mtv);
-}
-void BoxPlaneCollision(Entity& boxEntity, Entity& planeEntity, Vector2* mtv) {
-	PlaneBoxCollision(planeEntity, boxEntity, mtv);
-}
-using CollisionFunc = void(*)(Entity&, Entity&, Vector2* mtv);
 
 CollisionFunc collisionFunctionTable[5][5] = {
-	// NONE     CIRCLE                  BOX                  CAPSULE         PLANE
-	{ HitTestNone, HitTestNone,          HitTestNone,       HitTestNone,               HitTestNone },       
-	{ HitTestNone, CircleCircleCollision,  CircleBoxCollision,  CircleCapsuleCollision, CirclePlaneCollision }, // CIRCLE
-	{ HitTestNone, BoxCircleCollision,     BoxBoxCollision,     BoxCapsuleCollision,    BoxPlaneCollision },    // BOX
-	{ HitTestNone, CapsuleCircleCollision, CapsuleBoxCollision, CapsuleCapsuleCollision, CapsulePlaneCollision }, // CAPSULE
-	{ HitTestNone, PlaneCircleCollision, PlaneBoxCollision, PlaneCapsuleCollision, PlanePlaneCollision } // PLANE
+	// Columns: NONE, CIRCLE, BOX, CAPSULE, PLANE
+	{ HitTestNone, HitTestNone, HitTestNone, HitTestNone, HitTestNone },
+	{ HitTestNone, CircleCircleCollision, CircleBoxCollision, CircleCapsuleCollision, CirclePlaneCollision }, // CIRCLE
+	{ HitTestNone, ReverseCollision<CircleBoxCollision>, BoxBoxCollision, ReverseCollision<CapsuleBoxCollision>, BoxPlaneCollision }, // BOX
+	{ HitTestNone, ReverseCollision<CircleCapsuleCollision>, CapsuleBoxCollision, CapsuleCapsuleCollision, CapsulePlaneCollision }, // CAPSULE
+	{ HitTestNone, ReverseCollision<CirclePlaneCollision>, ReverseCollision<BoxPlaneCollision>, ReverseCollision<CapsulePlaneCollision>, HitTestNone } // PLANE
 };
+
+// MAIN keeps the previous labs' per-shape reactions. FORCES uses the slide 26 response.
+void ResolveMainCollision(Entity& a, Entity& b) {
+	Collider first = a.entity_collider_type;
+	Collider second = b.entity_collider_type;
+	Vector2 mtv{};
+	CollisionFunc detect = collisionFunctionTable[first][second];
+	if (!detect(a, b, mtv)) return;
+
+	if (first == FLAT_PLANE || second == FLAT_PLANE) {
+		Entity& body = first == FLAT_PLANE ? b : a;
+		if (body.apply_mtv) {
+			body.position += (first == FLAT_PLANE ? mtv * -1.0f : mtv);
+			body.velocity *= -1.0f;
+		}
+		return;
+	}
+
+	if ((!a.apply_mtv && !b.apply_mtv) ||
+		(first == CAPSULE && second == CAPSULE && (!a.apply_mtv || !b.apply_mtv))) {
+		a.isActive = false;
+		b.isActive = false;
+		return;
+	}
+
+	if (first == CIRCLE && second == CIRCLE && Vector2LengthSqr(mtv) == 0.0f) return;
+	if ((first == CIRCLE && second == BOX) || (first == BOX && second == CIRCLE)) {
+		if (a.apply_mtv) a.position += mtv;
+		if (b.apply_mtv) b.position -= mtv;
+		return;
+	}
+	if ((first == CAPSULE && second == BOX) || (first == BOX && second == CAPSULE)) {
+		mtv *= 0.5f;
+	}
+	a.position += mtv;
+	b.position -= mtv;
+	a.velocity *= -1.0f;
+	b.velocity *= -1.0f;
+}
 
 //Drawing functions for different entity shapes
 
@@ -685,14 +639,14 @@ void DrawBoxEntity(Entity& entity) {
 	DrawRectangleV(entity.position - entity.size / 2, entity.size, entity.color);
 }
 void DrawCapsuleEntity(Entity& entity) {
-	
+
 
 	float rotation_angle = Vector2Angle(Vector2UnitX, entity.direction) * RAD2DEG;
 
 	Vector2 top = entity.position + entity.direction * entity.capsule_half_length;
 	Vector2 bottom = entity.position - entity.direction * entity.capsule_half_length;
-	
-	
+
+
 
 	Rectangle rec;
 	rec.x = entity.position.x;
@@ -707,7 +661,7 @@ void DrawCapsuleEntity(Entity& entity) {
 	DrawCircleV(bottom, entity.radius, entity.color);
 
 	if (TESTING) {
-		DrawLineEx(entity.position, top, entity.capsule_half_length *0.1f, BLACK);
+		DrawLineEx(entity.position, top, entity.capsule_half_length * 0.1f, BLACK);
 		DrawLineEx(top, top + Vector2Rotate(entity.direction, 45.0f * DEG2RAD) * entity.radius, entity.radius * 0.1f, SKYBLUE);
 		DrawCircleV(top, entity.radius * 0.25f, BLUE);
 		DrawCircleV(bottom, entity.radius * 0.25f, BLUE);
@@ -736,7 +690,7 @@ DrawFunc drawFunctionTable[5] = {
 
 
 
-void SetUpTargets(std::vector<Entity>& targets, int max_targets,int remaining_targets = 0) {
+void SetUpTargets(std::vector<Entity>& targets, int max_targets, int remaining_targets = 0) {
 	for (int i = remaining_targets; i < max_targets; i++) {
 		Entity new_target;
 		new_target.position = { static_cast<float>(GetRandomValue(200, MAX_WINDOW_WIDTH - 50)), static_cast<float>(GetRandomValue(50, 600)) };
@@ -763,8 +717,8 @@ void SwapTestEntity(Entity& test_entity, Collider new_collider = NONE_SHAPE) { /
 		std::cout << "Not a valid Option";
 	}
 	else {*/
-		test_entity.entity_collider_type = new_collider;
-		std::cout << test_entity.entity_collider_type;
+	test_entity.entity_collider_type = new_collider;
+	std::cout << test_entity.entity_collider_type;
 	//}
 
 }
@@ -804,10 +758,10 @@ void SpawnBall(std::vector<Entity>& ballpit) {
 	newEntity.position = { GetScreenWidth() * 0.5f + cosf(rand_angle) * 50.0f, GetScreenHeight() * 0.5f + sinf(rand_angle) };
 	newEntity.isActive = true;
 
-	newEntity.velocity = { cosf(rand_angle) * 150.0f, sinf(rand_angle) * 150.0f}; 
+	newEntity.velocity = { cosf(rand_angle) * 150.0f, sinf(rand_angle) * 150.0f };
 
 	ballpit.push_back(newEntity);
-	
+
 }
 
 
@@ -815,12 +769,85 @@ void SpawnBall(std::vector<Entity>& ballpit) {
 
 
 
+// Reset the lab entities to their initial state, moved here from orevious lab code for better organization and clarity.
+void ResetLabEntities(std::vector<Entity>& entities) {
+	entities.clear();
+
+	Entity force_plane;
+	force_plane.position = { 400.0f, 600.0f };
+	force_plane.start_pos = force_plane.position + Vector2{ 800.0f, 0.0f };
+	force_plane.end_pos = force_plane.position - Vector2{ 800.0f, 0.0f };
+	force_plane.entity_collider_type = FLAT_PLANE;
+	force_plane.isActive = true;
+	force_plane.color = BLACK;
+	force_plane.inverse_mass = 0.0f;
+	force_plane.restitution = 1.0f;
+	force_plane.friction = 1.0f;
+	entities.push_back(force_plane);
+
+	Color colors[3] = { PURPLE, BLUE, RED };
+	for (int i = 0; i < 3; ++i) {
+		Entity ball;
+		ball.entity_collider_type = CIRCLE;
+		ball.isActive = true;
+		ball.radius = BALL_RADIUS;
+		ball.color = colors[i];
+		ball.mass = 1.0f;
+		ball.inverse_mass = CalculateInverseMass(ball.mass);
+		ball.gravity_scale = 1.0f;
+		entities.push_back(ball);
+	}
+}
+
+void StartRestitutionTest(std::vector<Entity>& entities) {
+	ResetLabEntities(entities);
+	const float coefficients[3] = { 0.0f, 0.5f, 1.0f };
+	for (int i = 0; i < 3; ++i) {
+		Entity& ball = entities[i + 1];
+		ball.position = { 200.0f + i * 200.0f, 300.0f };
+		ball.velocity = { 0.0f, 50.0f };
+		ball.restitution = coefficients[i];
+		ball.name = TextFormat("e = %.1f", ball.restitution);
+	}
+}
+//elite -- ball  -- knowleedge lmfao
+void StartFrictionTest(std::vector<Entity>& entities) {
+	ResetLabEntities(entities);
+	const float coefficients[3] = { 0.0f, 2.0f, 5.0f };
+	for (int i = 0; i < 3; ++i) {
+		Entity& ball = entities[i + 1];
+
+		ball.position = { 260.0f - i * 95.0f, entities[0].position.y - ball.radius };
+		ball.velocity = { 150.0f, 0.0f };
+		ball.friction = coefficients[i];
+		ball.name = TextFormat("f = %.1f", ball.friction);
+	}
+}
+
+void DetectLabCollisions(std::vector<Entity>& entities, std::vector<EntityHit>& hits) {
+	hits.clear();
+	for (size_t i = 0; i < entities.size(); ++i) {
+		if (!entities[i].isActive) continue;
+		for (size_t j = i + 1; j < entities.size(); ++j) {
+			if (!entities[j].isActive) continue;
+			EntityHit hit{ &entities[i], &entities[j] };
+			if (EntityIsMassInfinite(*hit.a) && EntityIsMassInfinite(*hit.b)) continue;
+			if (EntityIsMassInfinite(*hit.a)) std::swap(hit.a, hit.b);
+
+			CollisionFunc collisionFunc = collisionFunctionTable[hit.a->entity_collider_type][hit.b->entity_collider_type];
+			if (collisionFunc(*hit.a, *hit.b, hit.mtv) && Vector2LengthSqr(hit.mtv) > 0.0f) {
+				hits.push_back(hit);
+			}
+		}
+	}
+}
+
 int main()
 {
 	SetupCalls();
 
 
-    
+
 	std::vector<std::string> names = {
 	"Alex",
 	"Jordan",
@@ -852,31 +879,31 @@ int main()
 
 
 	std::vector<Entity> all_entities;
-	
+
 
 
 
 	//GameState
-	GameState game_state = MAIN;
+	GameState game_state = FORCES;
 
 
 
-	
+
 	Entity user_test_entity;
-		user_test_entity.position = { 400.0f, 400.0f };
-		user_test_entity.radius = 20.0f;
-		user_test_entity.color = GREEN;
-		user_test_entity.entity_collider_type = NONE_SHAPE;
-		user_test_entity.entity_type = BULLET;
-		user_test_entity.isActive = true;
-		user_test_entity.follows_mouse = true;
-		user_test_entity.apply_mtv = true;
-		user_test_entity.direction = Vector2Normalize({ 1.0f, 1.0f });
-		user_test_entity.capsule_half_length = 30.0f;
-		user_test_entity.capsule_length = 60.0f;
-		user_test_entity.size = { 40.0f, 40.0f };
-		user_test_entity.name = "SmileyUser";
-		
+	user_test_entity.position = { 400.0f, 400.0f };
+	user_test_entity.radius = 20.0f;
+	user_test_entity.color = GREEN;
+	user_test_entity.entity_collider_type = NONE_SHAPE;
+	user_test_entity.entity_type = BULLET;
+	user_test_entity.isActive = true;
+	user_test_entity.follows_mouse = true;
+	user_test_entity.apply_mtv = true;
+	user_test_entity.direction = Vector2Normalize({ 1.0f, 1.0f });
+	user_test_entity.capsule_half_length = 30.0f;
+	user_test_entity.capsule_length = 60.0f;
+	user_test_entity.size = { 40.0f, 40.0f };
+	user_test_entity.name = "SmileyUser";
+
 
 	Entity in_place_entity;
 	in_place_entity.position = { 100.0f, 30.0f };
@@ -895,7 +922,7 @@ int main()
 	in_place_entity.start_pos = in_place_entity.position - Vector2{ 800.0f, 0.0f };
 	in_place_entity.end_pos = in_place_entity.position + Vector2{ 800.0f, 0.0f };
 	all_entities.push_back(user_test_entity);
-	
+
 
 	//all_entities.push_back(in_place_entity);
 	all_entities.push_back(in_place_entity);
@@ -907,7 +934,7 @@ int main()
 	// 
 	Entity LeftWall;
 	LeftWall.start_pos = { 5.0f, (float)GetScreenHeight() };
-	LeftWall.end_pos = { 5.0f, 0.0f};
+	LeftWall.end_pos = { 5.0f, 0.0f };
 	LeftWall.color = BLACK;
 	LeftWall.entity_collider_type = FLAT_PLANE;
 	LeftWall.apply_mtv = false;
@@ -933,7 +960,7 @@ int main()
 	TopWall.isActive = true;
 	TopWall.name = "TopWall";
 	TopWall.entity_type = PLANE;
-	Entity BottomWall;	
+	Entity BottomWall;
 	BottomWall.start_pos = { (float)GetScreenWidth(), (float)GetScreenHeight() - 5.0f };
 	BottomWall.end_pos = { 0.0f, (float)GetScreenHeight() - 5.0f };
 	BottomWall.color = BLACK;
@@ -974,54 +1001,57 @@ int main()
 			newButton.position = { 50.0f + (i * 160), 20.0f };
 			newButton.collider_to_use = (Collider)i;
 			append_letter = " A";
-			top_row.push_back(newButton);
 		}
 		else {
-			newButton.position = { 50.0f + ((i-5) * 160), 100.0f };
-			newButton.collider_to_use = (Collider)(i-5);
+			newButton.position = { 50.0f + ((i - 5) * 160), 100.0f };
+			newButton.collider_to_use = (Collider)(i - 5);
 			append_letter = " B";
 		}
 		newButton.button_text = collider_to_map[newButton.collider_to_use] + append_letter;
-		
+
 		newButton.size = { newButton.width, newButton.height };
 		newButton.box = { newButton.position.x,newButton.position.y, newButton.size.x, newButton.size.y };
-		newButton.array_pointer = i; //I might use this later, not sure
-		if (i < 5) { //bad coding but last minute decision
-			top_row.push_back(newButton);
-		}
-		else {
-			bot_row.push_back(newButton);
-		}
+		newButton.array_pointer = i;
 	}
+	auto first_bottom = std::partition(all_buttons.begin(), all_buttons.end(), [](const GUIButtons& button) {
+		return button.array_pointer < 5;
+		});
+	top_row.assign(all_buttons.begin(), first_bottom);
+	bot_row.assign(first_bottom, all_buttons.end());
 
 
 	float task_2_timer = 0.5f;
 
+	std::vector<Entity> force_entities;
+	std::vector<EntityHit> hits;
+	float plane_angle = 0.0f;
+	StartRestitutionTest(force_entities);
 
-
-    while (!WindowShouldClose())
-    {
+	while (!WindowShouldClose())
+	{
 		float dt = GetFrameTime();
 
-	
+		if (IsKeyPressed(KEY_TAB)) {
+			game_state = game_state == FORCES ? MAIN : FORCES;
+		}
 
 
 
-		Vector2 mtv = Vector2Zeros;
-		CollisionFunc collisionFunc = collisionFunctionTable[in_place_entity.entity_collider_type][all_entities[0].entity_collider_type];
+
+
 		switch (game_state)
 		{
 		case MAIN:
-			
-			
+
+
 			if (task_2_timer >= 0.0f) {
 				task_2_timer -= dt;
-				
+
 			}
 			if (task_2_timer <= 0.0f) {
 				if (all_entities.size() <= MAX_ENTITIES) {
 					SpawnBall(all_entities);
-				
+
 				}
 				else {
 					all_entities.erase(all_entities.begin() + 2); //THIS TECHNICALLY ERASES THE FIRST CREATED BALL IN THE BALL PiT WITHOUT DELETING THE USERTEST OBJECT
@@ -1030,19 +1060,19 @@ int main()
 				task_2_timer = 0.5f;
 			}
 
-			
+
 
 
 
 			BeginDrawing();
 			ClearBackground(WHITE);
-			
 
 
 
 
 
-			
+
+
 			//mousePos needs to be done before collisions to avoid clipping
 
 			for (Entity& entity : all_entities) {
@@ -1051,7 +1081,7 @@ int main()
 					continue;
 
 				if (entity.follows_mouse) {
-					entity.position = GetMousePosition(); 
+					entity.position = GetMousePosition();
 					continue;
 				}
 				else {
@@ -1065,113 +1095,153 @@ int main()
 						entity.velocity.y *= -1;
 					}
 				}
-				
+
 			}
 
 
-		//collision checking from previous labs but i use now
-		for (int i = 0; i < all_entities.size(); ++i) {
-			Entity& entityA = all_entities[i];
-			if (!entityA.isActive) continue;
-			for (int j = i + 1; j < all_entities.size(); ++j) {
-				Entity& entityB = all_entities[j];
-				if (!entityB.isActive) continue;
-				Vector2 mtv = Vector2Zeros;
-				CollisionFunc collisionFunc = collisionFunctionTable[entityA.entity_collider_type][entityB.entity_collider_type];
-				if (collisionFunc) {
-					collisionFunc(entityA, entityB, &mtv);
-					
+			//collision checking from previous labs but i use now
+			for (int i = 0; i < all_entities.size(); ++i) {
+				Entity& entityA = all_entities[i];
+				if (!entityA.isActive) continue;
+				for (int j = i + 1; j < all_entities.size(); ++j) {
+					Entity& entityB = all_entities[j];
+					if (!entityB.isActive) continue;
+					ResolveMainCollision(entityA, entityB);
+
+					if (!entityA.isActive) break;
 				}
-
-				if (!entityA.isActive) break;
 			}
-		}
-
-
-		
 
 
 
 
-		//handleDrawing of entities using the draw function table
-		for ( Entity& entity : all_entities){
-			if (entity.isActive ) {
+
+
+
+			//handleDrawing of entities using the draw function table
+			for (Entity& entity : all_entities) {
+				if (entity.isActive) {
+					drawFunctionTable[entity.entity_collider_type](entity);
+					DrawText(TextFormat("%s", entity.name.c_str()), entity.position.x - 20, entity.position.y - 20, 10, BLACK);
+				}
+			}
+
+
+			//tried to figure this out without nesting loops?
+			//dock me marks see if i fight it 
+			// they say AI can replace us but I'd love to see AI code like a monkey in heat getting dragged through broken glass and lemon juice
+			drawFunctionTable[in_place_entity.entity_collider_type](in_place_entity);
+
+
+			if (in_place_entity.isActive && all_entities[0].isActive) {
+				ResolveMainCollision(in_place_entity, all_entities[0]);
+			}
+
+
+
+
+
+			//starting to feel less like elite ball knowledge
+			for (GUIButtons& buttons : top_row) {
+				GuiSetState(buttons.gui_state);
+				if (GuiButton(buttons.box, buttons.button_text.c_str())) {
+					//I call it "other" but really im just resetting everything lol
+					for (GUIButtons& other : top_row) {
+						other.gui_state = STATE_NORMAL;
+					}
+					buttons.gui_state = STATE_PRESSED;
+					SwapTestEntity(all_entities[0], buttons.collider_to_use); //Just have to pray to god that the user entity is ALWAYS the first thing in the array... which I guess it always will be. or create a separate array just for it... nah
+					SwapTestEntity(user_test_entity, buttons.collider_to_use);
+				};
+			}
+			for (GUIButtons& buttons : bot_row) {
+				GuiSetState(buttons.gui_state);
+				if (GuiButton(buttons.box, buttons.button_text.c_str())) {
+					for (GUIButtons& other : bot_row) {
+						other.gui_state = STATE_NORMAL;
+					}
+					buttons.gui_state = STATE_PRESSED;
+					SwapTestEntity(in_place_entity, buttons.collider_to_use); //same prayers as before
+					SwapTestEntity(all_entities[1], buttons.collider_to_use);
+				};
+			}
+
+
+
+			std::erase_if(all_entities, [](const Entity& e) { return !e.isActive; });
+
+
+
+			EndDrawing();
+
+
+			break;
+
+			//Main Game Loop End^^
+
+		case FORCES: {
+			if (IsKeyDown(KEY_Q)) plane_angle -= 60.0f * DEG2RAD * dt;
+			if (IsKeyDown(KEY_E)) plane_angle += 60.0f * DEG2RAD * dt;
+			Entity& force_plane = force_entities[0];
+			Vector2 half_plane = Vector2Rotate({ 800.0f, 0.0f }, plane_angle);
+			force_plane.start_pos = force_plane.position + half_plane;
+			force_plane.end_pos = force_plane.position - half_plane;
+
+			for (Entity& entity : force_entities) {
+				if (!entity.isActive || EntityIsMassInfinite(entity)) continue;
+				Vector2 gravity_force = GRAVITY * entity.mass * entity.gravity_scale;
+				entity.velocity += (gravity_force / entity.mass) * dt;
+				entity.position += entity.velocity * dt;
+			}
+
+
+			DetectLabCollisions(force_entities, hits);
+			for (const EntityHit& hit : hits) {
+				ApplyCollisionImpulse(*hit.a, *hit.b, hit.mtv);
+				ApplyCollisionMtv(*hit.a, *hit.b, hit.mtv);
+			}
+
+			BeginDrawing();
+			ClearBackground(WHITE);
+			for (Entity& entity : force_entities) {
 				drawFunctionTable[entity.entity_collider_type](entity);
-				DrawText(TextFormat("%s", entity.name.c_str()), entity.position.x - 20, entity.position.y - 20, 10, BLACK);
+				if (entity.entity_collider_type == CIRCLE) {
+					DrawText(entity.name.c_str(), (int)(entity.position.x - entity.radius),
+						(int)(entity.position.y - entity.radius - 20.0f), 16, entity.color);
+				}
 			}
+
+			GuiSetState(STATE_NORMAL);
+			if (GuiButton({ 20, 20, 150, 36 }, "Restitution Test")) {
+				StartRestitutionTest(force_entities);
+				plane_angle = 0.0f;
+			}
+			if (GuiButton({ 180, 20, 150, 36 }, "Friction Test")) {
+				StartFrictionTest(force_entities);
+				plane_angle = 0.0f;
+			}
+			EndDrawing();
+			break;
 		}
-
-
-		//tried to figure this out without nesting loops?
-		//dock me marks see if i fight it 
-		// they say AI can replace us but I'd love to see AI code like a monkey in heat getting dragged through broken glass and lemon juice
-		drawFunctionTable[in_place_entity.entity_collider_type](in_place_entity);
- 
-		
-		if (in_place_entity.isActive && all_entities[0].isActive && collisionFunc) {
-			collisionFunc(in_place_entity, all_entities[0], &mtv);
-		}
-
-
-
-
-
-		//starting to feel less like elite ball knowledge
-		for (GUIButtons& buttons : top_row) {
-			GuiSetState(buttons.gui_state);
-			if (GuiButton(buttons.box, buttons.button_text.c_str())) {
-				//I call it "other" but really im just resetting everything lol
-				for (GUIButtons& other : top_row) { 
-					other.gui_state = STATE_NORMAL;
-				}
-				buttons.gui_state = STATE_PRESSED;
-				SwapTestEntity(all_entities[0], buttons.collider_to_use); //Just have to pray to god that the user entity is ALWAYS the first thing in the array... which I guess it always will be. or create a separate array just for it... nah
-				SwapTestEntity(user_test_entity, buttons.collider_to_use);
-			};
-		}
-		for (GUIButtons& buttons : bot_row) {
-			GuiSetState(buttons.gui_state);
-			if (GuiButton(buttons.box, buttons.button_text.c_str())) {
-				for (GUIButtons& other : bot_row) {
-					other.gui_state = STATE_NORMAL;
-				}
-				buttons.gui_state = STATE_PRESSED;
-				SwapTestEntity(in_place_entity, buttons.collider_to_use); //same prayers as before
-				SwapTestEntity(all_entities[1], buttons.collider_to_use);
-			};
-		}
-
-
-
-		std::erase_if(all_entities, [](const Entity& e) { return !e.isActive; });
-
-		
-
-        EndDrawing();
-
-
-		break;
-
-		//Main Game Loop End^^
 
 		case GAME_WIN:
 			BeginDrawing();
 
-			
+
 			EndDrawing();
 			break;
 		case GAME_LOSS:
 			BeginDrawing();
 			ClearBackground(WHITE);
-			
+
 			EndDrawing();
 			break;
 		default:
 			break;
 		}
-    }
+	}
 
-    CloseAudioDevice();
-    CloseWindow();
-    return 0;
+	CloseAudioDevice();
+	CloseWindow();
+	return 0;
 }
